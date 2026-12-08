@@ -35,6 +35,13 @@
     "hex_preview": "42463032010001000001000020deadbeef"
   },
   {
+    "sample_code": "SMP-LEN-UF-02",
+    "title": "下溢长度（负长度）",
+    "kind": "malformed",
+    "note": "len=0xFFFFFFFF 读作有符号为负，游标须停在偏移 5，其后夹带帧不得入正式册",
+    "hex_preview": "42463032010001ffffffff42463032010001000000557b227265636f72645f6964223a225245432d55462d4449525459222c227469746c65223a22e4b88be6baa2e5a4b9e5b8a6222c22626f6479223a22e8b49fe995bfe5baa6e5908ee8b5b0e7a781e6a0b7e69cac227d"
+  },
+  {
     "sample_code": "SMP-TRUNC",
     "title": "tag 半包截断",
     "kind": "malformed",

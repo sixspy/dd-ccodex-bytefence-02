@@ -36,6 +36,11 @@ PARTIAL_REASONS = frozenset(
     {"数据过短", "标签或长度截断", "声明长度超出缓冲"},
 )
 
+# 切口 2 主链路口径：len 为 u32，最高位置位时读作有符号即为负数（回绕/下溢）。
+# 负长度或下溢长度禁推进游标：游标停在该 TLV 头处，不得进值区、不得跳下一魔数。
+LEN_UNDERFLOW_REASON = "长度下溢（负长度）"
+LEN_SIGN_BIT = 0x80000000
+
 
 @dataclass
 class TlvNode:
@@ -126,6 +131,9 @@ def _parse_tlv_sequence(
             return nodes, "标签或长度截断", pos
         tag, length = struct.unpack(">HI", buf[pos : pos + 6])
         pos += 6
+        if length & LEN_SIGN_BIT:
+            # 负长度/下溢：游标停在此 TLV 头（pos-6），不得推进。
+            return nodes, LEN_UNDERFLOW_REASON, pos - 6
         if length > len(buf) - pos:
             return nodes, "声明长度超出缓冲", pos - 6
         value = buf[pos : pos + length]
@@ -325,6 +333,14 @@ def decode_stream(buf: bytes) -> tuple[list[DecodeOk], list[DecodeReject], bytes
             chunk = rest[:next_magic]
         parsed = decode_container(chunk, allow_trailing=False)
         if isinstance(parsed, DecodeReject):
+            if parsed.reason == LEN_UNDERFLOW_REASON:
+                # 负长度声称了其后整段区间：不得跳下一魔数续解夹带帧，
+                # 游标停在下溢点，剩余缓冲整段按污染拒收（由主链路落隔离）。
+                rejects.append(
+                    DecodeReject(parsed.reason, len(rest), at_offset=parsed.at_offset)
+                )
+                rest = b""
+                break
             if parsed.reason in PARTIAL_REASONS and next_magic == -1:
                 break
             rejects.append(parsed)
