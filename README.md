@@ -62,6 +62,35 @@ python -m pytest
 - `GET /api/fence/perf/snapshot`
 
 十五个切口见 [CUTS.md](./CUTS.md)。
+### 切口 2 已落地：负长度或下溢长度禁推进游标（bytefence-02）
+
+- 复现样本 `SMP-LEN-UF-02`：`BF02 01` + `tag=0x0001` + `len=0xFFFFFFFF` + 尾随字节；
+  长度按有符号读作 -1、按 32 位游标加法为下溢。
+- **唯一裁定**：`codec/frame.length_underflows()` 判为真即不执行 `pos += length`，
+  解码器回报 `underflow / cursor_before / cursor_after / advance_by`。
+- **甲路径**：`POST /api/fence/codec/len-underflow/block`，body `mode=official`；
+  只证明“游标不推进、正式册零增”，不写库。
+- **乙路径**：同接口默认 `mode=draft`；下溢样本进隔离草稿（`status=quarantined`），
+  正式册裁定前零增；`POST /api/fence/codec/len-underflow/adjudicate` 裁定为
+  `rejected`，裁定后仍不升正式；草稿台永不显示“已接纳完整帧”。
+- **争用**：写事务 `BEGIN IMMEDIATE` 串行化裁定与正式册增量；多路并发同下溢样本只
+  累加 `repeat_count`，草稿行与正式册增量都零增。
+- **多目标/内存**：循环投喂下溢样本时半包缓冲有界（≤1 MiB）、重复样本去重；
+  看板 `GET /api/fence/perf/live` 按库面实测堆与尖峰；`GET /api/fence/metrics/underflow`
+  一次读全 游标面 / 正式册面 / 隔离展示面，`three_faces_ok` 为终态判据。
+
+终端自检：
+
+```bash
+export BYTEFENCE_DB=data/bytefence.sqlite
+# 甲：零增
+curl -s -X POST localhost:14711/api/fence/codec/len-underflow/block \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"session_code":"DEC-2508A","hex_body":"42463032010001ffffffffdeadbeef","mode":"official"}' | jq .official_grew   # false
+# 三面
+curl -s localhost:14711/api/fence/metrics/underflow -H "Authorization: Bearer $TOKEN" | jq .three_faces_ok       # true
+```
+
 
 ## 种子
 

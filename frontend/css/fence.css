@@ -411,6 +411,8 @@ button, input, select, textarea {
   text-align: left;
 }
 .preview-actions { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-bottom: 16px; }
+.preview-actions button { padding: 8px 16px; background: var(--rust); border: none; cursor: pointer; color: #1a1206; }
+.preview-actions button.ghost { background: transparent; border: 1px solid var(--line); color: var(--straw); }
 .preview-body { border: 1px solid var(--line); padding: 12px; background: rgba(0, 0, 0, 0.25); }
 .tree-list { list-style: none; padding: 0; }
 .json-block { font-size: 12px; overflow: auto; max-height: 200px; }
@@ -427,3 +429,9 @@ button, input, select, textarea {
   background: rgba(17, 25, 22, 0.85);
 }
 .perf-card .big { font-size: 22px; margin: 8px 0; }
+.underflow-board { border: 1px solid var(--warn); border-radius: 6px; padding: 10px 12px; margin: 10px 0; background: rgba(255, 167, 38, 0.06); }
+.underflow-board h3 { margin: 0 0 6px; color: var(--warn); }
+.underflow-line { border-left: 3px solid var(--warn); padding-left: 10px; margin: 8px 0; }
+.tag { display: inline-block; padding: 1px 8px; border-radius: 10px; background: var(--warn); color: #1a1206; }
+.leak-line { padding: 6px 10px; border-radius: 4px; background: rgba(102, 187, 106, 0.12); }
+.leak-line.dirty { background: rgba(255, 143, 0, 0.18); color: var(--rust); font-weight: 600; }

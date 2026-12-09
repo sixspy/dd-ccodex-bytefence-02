@@ -1,5 +1,7 @@
 """BF02 编解码台业务词汇与读数文案。"""
 
+from backend.bytefence.codec.frame import LEN_UNDERFLOW_REASON
+
 SESSION_RAIL = ("初检投喂", "批量解码", "隔离复核", "封卷归档")
 
 SESSION_NOTE = {
@@ -28,6 +30,7 @@ REJECT_REASON_LABEL = {
     "标签或长度截断": "流在 tag 或 len 半包处断开",
     "找不到 BF02 魔数": "缓冲内无法定位帧头",
     "载荷非合法 JSON": "0x0001 载荷不是 JSON",
+    LEN_UNDERFLOW_REASON: "负长度或下溢长度，游标不得推进",
 }
 
 

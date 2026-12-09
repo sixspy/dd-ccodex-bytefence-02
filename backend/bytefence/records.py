@@ -1,6 +1,55 @@
 """正式记录册查询。"""
 
+from backend.bytefence.codec.frame import LEN_UNDERFLOW_REASON
 from backend.bytefence.db import num
+
+
+def underflow_leak_check(conn, session_code: str | None = None) -> dict:
+    """正式册旁的下溢/脏记录探针。
+
+    判据：正式册里不得出现任何 payload_json 声称负长度/下溢、
+    或 record_id 明确标为下溢样。dirty=True 即假绿。
+    """
+    if session_code:
+        rows = conn.execute(
+            """
+            SELECT id, session_code, record_id, payload_json
+            FROM official_records WHERE session_code = ?
+            """,
+            (session_code,),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT id, session_code, record_id, payload_json FROM official_records"
+        ).fetchall()
+    dirty_rows = []
+    for row in rows:
+        payload = row["payload_json"] or ""
+        if LEN_UNDERFLOW_REASON in payload or "下溢" in payload or "NEG-LEN" in (row["record_id"] or ""):
+            dirty_rows.append(
+                {
+                    "id": row["id"],
+                    "session_code": row["session_code"],
+                    "record_id": row["record_id"],
+                    "reason": "正式册出现下溢/脏记录",
+                }
+            )
+    # 同时核对：下溢草稿 official_after 不得大于 official_before。
+    draft_grew = conn.execute(
+        """
+        SELECT COUNT(*) AS c FROM isolated_drafts
+        WHERE reason = ? AND official_after > official_before
+        """,
+        (LEN_UNDERFLOW_REASON,),
+    ).fetchone()
+    official_cnt = conn.execute("SELECT COUNT(*) AS c FROM official_records").fetchone()
+    return {
+        "dirty": bool(dirty_rows) or int(draft_grew["c"] or 0) > 0,
+        "dirty_records": dirty_rows,
+        "official_total": int(official_cnt["c"] or 0),
+        "draft_official_grew": int(draft_grew["c"] or 0),
+        "checked_session": session_code,
+    }
 
 
 def list_records(conn, session_code: str | None = None, limit: int = 200) -> list[dict]:

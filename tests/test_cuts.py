@@ -27,10 +27,14 @@ def test_each_cut_pending(authed):
                 json={"session_code": "DEC-2508A", "stream_id": "cut-test"},
             )
         elif mod.CUT_NO == 2:
+            # 切口 2 已实现：真实下溢裁定（详见 test_underflow.py）。
             response = client.post(
                 mod.PATH,
                 headers=headers,
-                json={"session_code": "DEC-2508A", "hex_body": "42414430"},
+                json={
+                    "session_code": "DEC-2508A",
+                    "hex_body": "42463032010001ffffffffdeadbeefdeadbeef",
+                },
             )
         else:
             response = client.post(
@@ -40,5 +44,12 @@ def test_each_cut_pending(authed):
             )
         assert response.status_code == 200, mod.PATH
         data = response.json()
+        if mod.CUT_NO == 2:
+            # 已实现切口：下溢不推进游标、不写正式。
+            assert data.get("pending") is False
+            assert data.get("underflow") is True
+            assert data.get("cursor_advanced") is False
+            assert data.get("wrote_official") is False
+            continue
         assert data.get("pending") is True
         assert data.get("wrote") is False

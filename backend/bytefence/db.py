@@ -98,6 +98,54 @@ CREATE INDEX IF NOT EXISTS idx_reject_session ON ingest_rejects (session_code, r
 CREATE INDEX IF NOT EXISTS idx_decode_open ON decode_sessions (status, opened_at);
 """
 
+# 切口 2 的表结构：隔离草稿的裁定侧栏 + 唯一同源裁定记录表。
+# 全部为附加列/附加表，冷库升级无害，不改动既有表语义。
+UNDERFLOW_DDL = """
+ALTER TABLE isolated_drafts ADD COLUMN status TEXT NOT NULL DEFAULT 'quarantined';
+ALTER TABLE isolated_drafts ADD COLUMN verdict TEXT NOT NULL DEFAULT '';
+ALTER TABLE isolated_drafts ADD COLUMN cursor_before INTEGER;
+ALTER TABLE isolated_drafts ADD COLUMN cursor_after INTEGER;
+ALTER TABLE isolated_drafts ADD COLUMN advance_by INTEGER;
+ALTER TABLE isolated_drafts ADD COLUMN official_before INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE isolated_drafts ADD COLUMN official_after INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE isolated_drafts ADD COLUMN adjudicated_at TEXT;
+ALTER TABLE isolated_drafts ADD COLUMN note TEXT NOT NULL DEFAULT '';
+ALTER TABLE isolated_drafts ADD COLUMN channel TEXT NOT NULL DEFAULT '';
+ALTER TABLE isolated_drafts ADD COLUMN frame_state TEXT NOT NULL DEFAULT '';
+ALTER TABLE isolated_drafts ADD COLUMN repeat_count INTEGER NOT NULL DEFAULT 1;
+CREATE TABLE IF NOT EXISTS underflow_adjudications (
+  id INTEGER PRIMARY KEY,
+  session_code TEXT NOT NULL,
+  draft_id INTEGER NOT NULL,
+  verdict TEXT NOT NULL,
+  cursor_before INTEGER,
+  cursor_after INTEGER,
+  advance_by INTEGER,
+  official_before INTEGER NOT NULL DEFAULT 0,
+  official_after INTEGER NOT NULL DEFAULT 0,
+  adjudicated_at TEXT NOT NULL,
+  operator TEXT NOT NULL DEFAULT ''
+);
+"""
+
+# 端口 1 之前 INSERT isolated_drafts 只给五列的写法仍要兼容，故 core 行不含新增列。
+DRAFT_INSERT_COLUMNS = "session_code, reason, hex_preview, isolated_at, byte_len"
+
+_UNDERFLOW_COLUMNS_READY = False
+
+
+def _apply_underflow_schema(conn: sqlite3.Connection) -> None:
+    """逐条执行 ADD COLUMN；重复列以 duplicate column 报错，忽略即可。"""
+    for stmt in UNDERFLOW_DDL.strip().split(";"):
+        stmt = stmt.strip()
+        if not stmt:
+            continue
+        try:
+            conn.execute(stmt)
+        except sqlite3.OperationalError as exc:
+            if "duplicate column" not in str(exc).lower():
+                raise
+
 
 def db_path() -> Path:
     raw = os.environ.get("BYTEFENCE_DB")
@@ -109,14 +157,16 @@ def db_path() -> Path:
 def connect() -> sqlite3.Connection:
     path = db_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path)
+    conn = sqlite3.connect(path, timeout=15)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA busy_timeout = 15000")
     return conn
 
 
 def init_schema(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA)
+    _apply_underflow_schema(conn)
 
 
 def one(conn: sqlite3.Connection, sql: str, params: tuple = ()):
@@ -141,6 +191,25 @@ def num(value, places: int = 2):
 def session():
     conn = connect()
     try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+@contextmanager
+def write_session():
+    """写事务：BEGIN IMMEDIATE 先取写锁，使长度裁定与正式册写入在同一临界区。
+
+    并发两路同下溢样本时，后者等待前者提交后在同一把写锁内重新裁定，
+    裁定与正式增量为零这在库层面可判定，不依赖应用内的“先读后写”。
+    """
+    conn = connect()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
         yield conn
         conn.commit()
     except Exception:

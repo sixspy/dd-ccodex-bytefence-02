@@ -32,6 +32,10 @@ TAG_LABEL = {
 DEFAULT_MAX_DEPTH = 12
 DEFAULT_MAX_TLV = 256
 
+# 切口 2 的唯一裁定文案：负长度/下溢长度不得推进游标。
+LEN_UNDERFLOW_REASON = "负长度或下溢长度"
+U32_MASK = 0xFFFFFFFF
+
 PARTIAL_REASONS = frozenset(
     {"数据过短", "标签或长度截断", "声明长度超出缓冲"},
 )
@@ -60,6 +64,27 @@ class DecodeReject:
     reason: str
     byte_len: int
     at_offset: int = 0
+    underflow: bool = False
+    cursor_before: int | None = None
+    cursor_after: int | None = None
+    advance_by: int | None = None
+
+
+def parse_u32(raw: bytes) -> int:
+    """大端 u32 展示值（不做符号解释，保留 0xFFFFFFFF 原貌）。"""
+    return struct.unpack(">I", raw)[0]
+
+
+def length_underflows(value_pos: int, length: int) -> bool:
+    """长度字段的唯一裁定：回绕成负数或 32 位游标加法下溢。
+
+    两条判据都落到同一结论 —— 该长度不得用于推进游标：
+    1. 最高位为 1（按有符号 s32 读作负数，如 0xFFFFFFFF / 0x80000001）；
+    2. value_pos + length 在 32 位无符号加法中回绕到 value_pos 之前。
+    """
+    if length & 0x80000000:
+        return True
+    return ((value_pos + length) & U32_MASK) < value_pos
 
 
 def pack_tlv(tag: int, value: bytes) -> bytes:
@@ -126,6 +151,9 @@ def _parse_tlv_sequence(
             return nodes, "标签或长度截断", pos
         tag, length = struct.unpack(">HI", buf[pos : pos + 6])
         pos += 6
+        # 先裁定下溢/负长度：命中即停在 tag 处，绝不执行 pos += length。
+        if length_underflows(pos, length):
+            return nodes, LEN_UNDERFLOW_REASON, pos - 6
         if length > len(buf) - pos:
             return nodes, "声明长度超出缓冲", pos - 6
         value = buf[pos : pos + length]
@@ -270,7 +298,28 @@ def decode_container(
         strict_crc=strict_crc,
     )
     if err:
-        return DecodeReject(err, len(data), at_offset=HEADER_LEN + consumed)
+        underflow = err == LEN_UNDERFLOW_REASON
+        at_offset = HEADER_LEN + consumed
+        cursor_before = None
+        cursor_after = None
+        advance_by = None
+        if underflow:
+            # consumed 指向该 TLV 的 tag 起点；值区起点为 +6，长度域为 +2。
+            length_off = HEADER_LEN + consumed + 2
+            if length_off + 4 <= len(data):
+                advance_by = struct.unpack(">I", data[length_off : length_off + 4])[0]
+            # 游标停在值区起点，不按该长度前进：推进前后位置一致。
+            cursor_before = HEADER_LEN + consumed + 6
+            cursor_after = cursor_before
+        return DecodeReject(
+            err,
+            len(data),
+            at_offset=at_offset,
+            underflow=underflow,
+            cursor_before=cursor_before,
+            cursor_after=cursor_after,
+            advance_by=advance_by,
+        )
     if not allow_trailing and consumed < len(body):
         return DecodeReject("帧后仍有尾随字节", len(data), at_offset=HEADER_LEN + consumed)
     records: list[dict[str, Any]] = []
@@ -287,7 +336,21 @@ def decode_container(
 def preview_tree(data: bytes) -> dict[str, Any]:
     parsed = decode_container(data, allow_trailing=True)
     if isinstance(parsed, DecodeReject):
-        return {"ok": False, "reason": parsed.reason, "byte_len": parsed.byte_len}
+        return {
+            "ok": False,
+            "reason": parsed.reason,
+            "byte_len": parsed.byte_len,
+            "at_offset": parsed.at_offset,
+            "underflow": parsed.underflow,
+            "cursor_before": parsed.cursor_before,
+            "cursor_after": parsed.cursor_after,
+            "cursor_advanced": (
+                None
+                if parsed.cursor_before is None or parsed.cursor_after is None
+                else parsed.cursor_after > parsed.cursor_before
+            ),
+            "advance_by": parsed.advance_by,
+        }
     return {
         "ok": True,
         "version": parsed.version,

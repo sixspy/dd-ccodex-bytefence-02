@@ -41,6 +41,8 @@ if (!window.Vue) {
         sessionSummary: null,
         drafts: [],
         draftBoard: null,
+        underflowBoard: null,
+        leakCheck: null,
         buffers: [],
         perf: null,
         cutList: [],
@@ -104,7 +106,7 @@ if (!window.Vue) {
             request("/api/fence/sessions?open_only=true", { token: this.token }),
             request("/api/fence/samples", { token: this.token }),
             request("/api/fence/cuts", { token: this.token }),
-            request("/api/fence/perf/snapshot", { token: this.token }),
+            request("/api/fence/perf/live", { token: this.token }),
             request("/api/fence/records/stats", { token: this.token }),
           ]);
           this.sessions = sessions;
@@ -131,17 +133,21 @@ if (!window.Vue) {
         this.sessionCode = code;
         this.pendingText = "";
         try {
-          const [summary, records, drafts, board, buffers] = await Promise.all([
+          const [summary, records, drafts, board, underflow, leak, buffers] = await Promise.all([
             request(`/api/fence/sessions/${code}/summary`, { token: this.token }),
             request(`/api/fence/records?session_code=${encodeURIComponent(code)}`, { token: this.token }),
             request(`/api/fence/isolated?session_code=${encodeURIComponent(code)}`, { token: this.token }),
             request("/api/fence/isolated/board", { token: this.token }),
+            request("/api/fence/underflow/board", { token: this.token }),
+            request(`/api/fence/records/leak-check?session_code=${encodeURIComponent(code)}`, { token: this.token }),
             request(`/api/fence/buffers?session_code=${encodeURIComponent(code)}`, { token: this.token }),
           ]);
           this.sessionSummary = summary;
           this.records = records;
           this.drafts = drafts;
           this.draftBoard = board;
+          this.underflowBoard = underflow;
+          this.leakCheck = leak;
           this.buffers = buffers;
           this.sessionDetail = this.sessions.find((s) => s.session_code === code) || null;
         } catch (err) {
@@ -173,7 +179,7 @@ if (!window.Vue) {
           this.lastIngest = result;
           this.pendingText = `缓冲 ${result.buffer_len} 字节，正式帧 ${result.frames_ok}`;
           await this.loadSession(this.sessionCode);
-          this.perf = await request("/api/fence/perf/snapshot", { token: this.token });
+          this.perf = await request("/api/fence/perf/live", { token: this.token });
         } catch (err) {
           this.pendingText = "";
           this.error = err.message;
@@ -209,6 +215,22 @@ if (!window.Vue) {
         this.pendingText = result.ok ? "整包已写入正式册" : `拒写：${result.reason}`;
         await this.loadSession(this.sessionCode);
       },
+      async adjudicateDraft(draft) {
+        if (!this.sessionCode || !draft) {
+          return;
+        }
+        try {
+          const res = await request("/api/fence/codec/len-underflow/adjudicate", {
+            method: "POST",
+            token: this.token,
+            body: { session_code: this.sessionCode, draft_id: draft.id },
+          });
+          this.pendingText = `裁定 ${res.verdict}：正式册 ${res.official_before} → ${res.official_after}`;
+          await this.loadSession(this.sessionCode);
+        } catch (err) {
+          this.error = err.message;
+        }
+      },
       async fireCut(cut) {
         const path = cut.path;
         const body = buildCutBody(cut.cut, this.sessionCode, this.streamId);
@@ -220,6 +242,11 @@ if (!window.Vue) {
             token: needAuth ? this.token : undefined,
           });
           this.pendingText = res.detail || "切口待写";
+          if (res.cut === 2) {
+            // 切口 2 走真实样本：刷新隔离草稿、正式册与看板，三面同屏可验。
+            await this.loadSession(this.sessionCode);
+            this.perf = await request("/api/fence/perf/live", { token: this.token });
+          }
         } catch (err) {
           this.error = err.message;
         }
@@ -279,11 +306,14 @@ if (!window.Vue) {
             :records="records"
             :stats="recordStats"
             :summary="sessionSummary"
+            :leak="leakCheck"
           />
           <isolate-desk
             v-show="view === 'isolate'"
             :drafts="drafts"
             :board="draftBoard"
+            :underflow="underflowBoard"
+            @adjudicate="adjudicateDraft"
           />
           <stability-board v-show="view === 'stability'" :snapshot="perf" />
         </main>

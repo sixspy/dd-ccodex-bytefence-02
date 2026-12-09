@@ -15,7 +15,7 @@
 | 序号 | 切口（题面主链路） | 空桩包/文件 | 机理（出题用，勿写进 Prompt 当解法） | 第二轴钩子 |
 | ---: | --- | --- | --- | --- |
 | 1 | 声明长度大于缓冲禁出正式记录 | `codec/len_over_buffer.py` | 长度字段 > 剩余字节 | 拒解压测不崩+延迟预算 |
-| 2 | 负长度或下溢长度禁推进游标 | `codec/len_underflow.py` | 有符号/回绕长度 | 循环样本内存上限 |
+| 2 | 负长度或下溢长度禁推进游标（**已实现**，见 README） | `codec/len_underflow.py` | 有符号/回绕长度 | 循环样本内存上限 |
 | 3 | 嵌套 TLV 深度炸弹须拒解不崩 | `codec/depth_bomb.py` | 嵌套深度超阈 | 深度轰炸内存尖峰 |
 | 4 | 内层压缩流截断禁写正式块 | `codec/inner_deflate_trunc.py` | deflate 中途截断 | 截断轮询尾延迟 |
 | 5 | CRC 区与载荷错位禁入册 | `codec/crc_misalign.py` | CRC 覆盖范围谎称 | 错位样本压测零崩溃 |

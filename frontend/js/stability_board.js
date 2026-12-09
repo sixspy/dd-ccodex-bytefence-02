@@ -37,6 +37,11 @@ export const StabilityBoard = {
           <p class="big">{{ snapshot.budget_green ? '已亮' : '未亮' }}</p>
           <p>稳定分 {{ snapshot.stability }}</p>
         </div>
+        <p class="wide-note">
+          半包缓冲 {{ bytesText(snapshot.buffer_bytes) }}（上限 {{ bytesText(snapshot.heap_limit_kb * 1024) }} 级）·
+          下溢草稿 {{ snapshot.underflow_draft_rows }} 行 ·
+          正式记录 {{ snapshot.official_rows }} 行
+        </p>
         <p class="wide-note">已解码样本 {{ snapshot.samples_decoded }} · 拒收 {{ snapshot.rejects_count }} · 载荷 {{ bytesText(snapshot.payload_bytes) }}</p>
         <p class="wide-note muted">{{ snapshot.notes }}</p>
       </div>

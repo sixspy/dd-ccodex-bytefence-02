@@ -10,11 +10,16 @@ from backend.bytefence.codec.dict_oob_ref import block_dict_oob
 from backend.bytefence.codec.endian_len_trap import trap_endian_len
 from backend.bytefence.codec.inner_deflate_trunc import drop_deflate_trunc
 from backend.bytefence.codec.len_over_buffer import enforce_len_over_buffer
-from backend.bytefence.codec.len_underflow import block_len_underflow
+from backend.bytefence.codec.len_underflow import (
+    CHANNEL_OFFICIAL,
+    adjudicate_len_underflow,
+    block_len_underflow,
+    evaluate_len_underflow,
+)
 from backend.bytefence.codec.overlap_regions import block_overlap
 from backend.bytefence.codec.pad_lie import block_pad_lie
 from backend.bytefence.codec.trailing_garbage import reject_trailing_garbage
-from backend.bytefence.db import session
+from backend.bytefence.db import session, write_session
 from backend.bytefence.gates.unknown_version import block_unknown_version
 from backend.bytefence.lookup import Missing
 from backend.bytefence.perf.decode_budget_green import block_budget_green
@@ -28,6 +33,17 @@ router = APIRouter(prefix="/api/fence", tags=["编解码空桩"])
 class SessionHexIn(BaseModel):
     session_code: str
     hex_body: str = ""
+
+
+class UnderflowIn(SessionHexIn):
+    # draft=乙路径（进隔离草稿）；official=甲路径（只做裁定预览，正式册零增）。
+    mode: str = "draft"
+
+
+class UnderflowAdjudicateIn(BaseModel):
+    session_code: str
+    draft_id: int
+    verdict: str = ""
 
 
 class SessionStreamIn(BaseModel):
@@ -52,6 +68,17 @@ def _finish(fn, *args, **kwargs):
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
+def _finish_write(fn, *args, **kwargs):
+    """写临界区：BEGIN IMMEDIATE 把裁定与正式册增量放在同一把写锁内。"""
+    try:
+        with write_session() as conn:
+            return fn(conn, *args, **kwargs)
+    except Missing as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.post("/codec/len-over-buffer/enforce")
 def len_over_buffer_route(body: SessionHexIn, user: dict = Depends(user_dep)):
     return _finish(
@@ -63,12 +90,35 @@ def len_over_buffer_route(body: SessionHexIn, user: dict = Depends(user_dep)):
 
 
 @router.post("/codec/len-underflow/block")
-def len_underflow_route(body: SessionHexIn, user: dict = Depends(user_dep)):
-    return _finish(
+def len_underflow_route(body: UnderflowIn, user: dict = Depends(user_dep)):
+    if body.mode == "official":
+        return _finish_write(
+            evaluate_len_underflow,
+            body.session_code,
+            body.hex_body,
+            operator=user["display_name"],
+            channel=CHANNEL_OFFICIAL,
+        )
+    return _finish_write(
         block_len_underflow,
         body.session_code,
         body.hex_body,
         operator=user["display_name"],
+    )
+
+
+@router.post("/codec/len-underflow/adjudicate")
+def len_underflow_adjudicate_route(
+    body: UnderflowAdjudicateIn, user: dict = Depends(user_dep)
+):
+    kwargs = {"operator": user["display_name"]}
+    if body.verdict:
+        kwargs["verdict"] = body.verdict
+    return _finish_write(
+        adjudicate_len_underflow,
+        body.session_code,
+        body.draft_id,
+        **kwargs,
     )
 
 

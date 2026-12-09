@@ -21,6 +21,13 @@
     "hex_preview": ""
   },
   {
+    "sample_code": "SMP-LEN-UF-02",
+    "title": "负长度下溢",
+    "kind": "malformed",
+    "note": "len=0xFFFFFFFF 读作负值/32 位下溢，游标不得推进",
+    "hex_preview": "42463032010001ffffffffdeadbeefdeadbeefdeadbeefdeadbeef"
+  },
+  {
     "sample_code": "SMP-BADMAGIC",
     "title": "魔数错误",
     "kind": "malformed",

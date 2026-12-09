@@ -7,6 +7,11 @@ export const DecodePreview = {
     encoding: { type: String, default: "hex" },
   },
   emits: ["run-preview", "oneshot"],
+  computed: {
+    underflow() {
+      return this.preview && this.preview.ok === false && this.preview.underflow;
+    },
+  },
   methods: {
     bytesText,
     hexPreview,
@@ -30,7 +35,15 @@ export const DecodePreview = {
       </div>
       <div v-if="preview" class="preview-body">
         <p v-if="!preview.ok" class="reject-line">拒解：{{ preview.reason }}（{{ bytesText(preview.byte_len || preview.raw_len) }}）</p>
-        <template v-else>
+        <div v-if="underflow" class="underflow-line">
+          <p>
+            下溢裁定：游标 {{ preview.cursor_before }} → {{ preview.cursor_after }}
+            · 是否推进 <span class="tag">{{ preview.cursor_advanced ? '推进了（假绿）' : '未推进' }}</span>
+            · 长度域 {{ preview.advance_by }}
+          </p>
+          <p class="muted">负长度/下溢长度不得推进游标；样本不得升正式。</p>
+        </div>
+        <template v-if="preview.ok">
           <p>版本 {{ preview.version }} · TLV {{ preview.tlv_count }} · 记录 {{ (preview.records || []).length }}</p>
           <ul class="tree-list">
             <li v-for="(node, idx) in preview.tree || []" :key="idx">

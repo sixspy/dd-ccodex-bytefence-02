@@ -5,14 +5,21 @@ from pydantic import BaseModel, Field
 
 from backend.bytefence.auth import enter, leave, user_dep
 from backend.bytefence.codec.frame import body_from_text, preview_tree
+from backend.bytefence.codec.len_underflow import underflow_board
 from backend.bytefence.cut_registry import all_cuts
-from backend.bytefence.db import session
+from backend.bytefence.db import session, write_session
 from backend.bytefence.lookup import Missing
-from backend.bytefence.perf.snapshot import latest_snapshot
-from backend.bytefence.records import list_records, record_stats, session_record_summary
+from backend.bytefence.perf.snapshot import latest_snapshot, live_snapshot
+from backend.bytefence.records import underflow_leak_check, list_records, record_stats, session_record_summary
 from backend.bytefence.samples import list_decode_sessions, list_samples
 from backend.bytefence.shadow import draft_board, list_drafts
-from backend.bytefence.stream.decode_ingest import append_chunk, buffer_state, one_shot_ingest, preview_bytes
+from backend.bytefence.stream.decode_ingest import (
+    buffer_state,
+    ingest_footprint,
+    one_shot_ingest,
+    preview_bytes,
+    append_chunk,
+)
 from backend.bytefence.vocab import session_badge, session_phase_rail
 
 router = APIRouter(prefix="/api/fence", tags=["编解码读"])
@@ -39,6 +46,16 @@ class PreviewIn(BaseModel):
 def _read(fn, *args, **kwargs):
     try:
         with session() as conn:
+            return fn(conn, *args, **kwargs)
+    except Missing as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _write(fn, *args, **kwargs):
+    try:
+        with write_session() as conn:
             return fn(conn, *args, **kwargs)
     except Missing as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -101,6 +118,17 @@ def records_stats(_user: dict = Depends(user_dep)):
     return _read(record_stats)
 
 
+@router.get("/records/leak-check")
+def records_leak_check(session_code: str | None = None, _user: dict = Depends(user_dep)):
+    """正式记录册旁的下溢泄漏探针：必须为 dirty=False。"""
+    return _read(underflow_leak_check, session_code)
+
+
+@router.get("/underflow/board")
+def underflow_draft_board(_user: dict = Depends(user_dep)):
+    return _read(underflow_board)
+
+
 @router.get("/isolated")
 def isolated(session_code: str | None = None, _user: dict = Depends(user_dep)):
     return _read(list_drafts, session_code)
@@ -113,7 +141,16 @@ def isolated_board(_user: dict = Depends(user_dep)):
 
 @router.get("/buffers")
 def buffers(session_code: str | None = None, _user: dict = Depends(user_dep)):
-    return _read(buffer_state, session_code)
+    rows = _read(buffer_state, session_code)
+    for row in rows:
+        row["limit_bytes"] = 1_048_576
+    return rows
+
+
+@router.get("/buffers/footprint")
+def buffers_footprint(_user: dict = Depends(user_dep)):
+    """循环投喂下的实际库面占用：半包字节 + 草稿行膨胀 + 拒收计数。"""
+    return _read(ingest_footprint)
 
 
 @router.post("/ingest/chunk")
@@ -128,7 +165,7 @@ def ingest_chunk(body: IngestIn, user: dict = Depends(user_dep)):
         result["operator"] = user["display_name"]
         return result
 
-    return _read(_ingest)
+    return _write(_ingest)
 
 
 @router.post("/ingest/oneshot")
@@ -143,7 +180,7 @@ def ingest_oneshot(body: PreviewIn, user: dict = Depends(user_dep)):
         result["operator"] = user["display_name"]
         return result
 
-    return _read(_one)
+    return _write(_one)
 
 
 @router.post("/decode/preview")
@@ -175,3 +212,57 @@ def decode_preview_raw(body: PreviewIn, _user: dict = Depends(user_dep)):
 @router.get("/perf/snapshot")
 def perf_snapshot(_user: dict = Depends(user_dep)):
     return _read(latest_snapshot)
+
+
+@router.get("/perf/live")
+def perf_live(_user: dict = Depends(user_dep)):
+    """按当前库面实测的即时快照：循环投喂后堆与尖峰随真值走。"""
+    return _read(live_snapshot)
+
+
+@router.get("/metrics/underflow")
+def metrics_underflow(_user: dict = Depends(user_dep)):
+    """终端探测用的单接口汇总：游标面 / 正式册面 / 隔离展示面 同时可读。"""
+    def _metrics(conn):
+        footprint = ingest_footprint(conn)
+        leak = underflow_leak_check(conn)
+        board = underflow_board(conn)
+        live = live_snapshot(conn)
+        return {
+            "cursor": {
+                "draft_rows": footprint["underflow_draft_rows"],
+                "repeat_total": footprint["underflow_repeat_total"],
+                "buffer_bytes": footprint["buffer_bytes"],
+                "buffer_within_limit": footprint["buffer_within_limit"],
+                "bounded": footprint["bounded"],
+            },
+            "official": {
+                "official_rows": footprint["official_rows"],
+                "official_grew_from_drafts": leak["draft_official_grew"],
+                "dirty": leak["dirty"],
+                "dirty_records": leak["dirty_records"],
+            },
+            "isolation": {
+                "total": board["total"],
+                "by_status": board["by_status"],
+                "status_text": board["status_text"],
+                "official_grew": board["official_grew"],
+            },
+            "memory": {
+                "buffer_bytes": live["buffer_bytes"],
+                "draft_rows": live["draft_rows"],
+                "decode_heap_kb": live["decode_heap_kb"],
+                "peak_heap_kb": live["peak_heap_kb"],
+                "heap_ok": live["budget"]["heap_ok"],
+                "peak_ok": live["budget"]["peak_ok"],
+                "official_rows": live["official_rows"],
+            },
+            "three_faces_ok": bool(
+                not leak["dirty"]
+                and footprint["bounded"]
+                and board["official_grew"] == 0
+                and all(item["status"] != "accepted" for item in board["by_status"])
+            ),
+        }
+
+    return _read(_metrics)

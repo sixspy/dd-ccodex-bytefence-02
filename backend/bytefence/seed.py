@@ -1,12 +1,14 @@
 """从 fixtures 冷灌库。"""
 
 import json
+import struct
 import zlib
 from pathlib import Path
 
 from backend.bytefence.auth import hash_password
 from backend.bytefence.clock import now_text
 from backend.bytefence.codec.frame import (
+    MAGIC,
     TAG_DEFLATE,
     TAG_DICT_ENTRY,
     TAG_DICT_REF,
@@ -26,9 +28,24 @@ def _load(name: str):
     return json.loads((FIXTURES / name).read_text(encoding="utf-8"))
 
 
+def _underflow_hex(words: int = 8) -> str:
+    """SMP-LEN-UF-02：BF02 v1 + TLV(tag=0x0001, len=0xFFFFFFFF) + 若干字节。
+
+    长度按有符号读作 -1，按 32 位游标加法下溢；游标不得推进。
+    """
+    return (
+        MAGIC.hex()
+        + "01"
+        + struct.pack(">HI", TAG_PAYLOAD, 0xFFFFFFFF).hex()
+        + ("deadbeef" * (words // 2))
+    )
+
+
 def _build_sample_hex(sample_code: str) -> str:
     if sample_code == "SMP-VALID-01":
         return encode_payload_record("REC-VALID-01", "合法单载荷", "整包一次解码").hex()
+    if sample_code == "SMP-LEN-UF-02":
+        return _underflow_hex()
     if sample_code == "SMP-NEST-02":
         inner_json = json.dumps(
             {"record_id": "REC-NEST-01", "title": "嵌套内层", "body": "一层 0x0002 包裹"},

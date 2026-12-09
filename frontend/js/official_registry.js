@@ -5,6 +5,7 @@ export const OfficialRegistry = {
     records: { type: Array, default: () => [] },
     stats: { type: Object, default: null },
     summary: { type: Object, default: null },
+    leak: { type: Object, default: null },
   },
   methods: { recordLine, shortTime },
   template: `
@@ -13,6 +14,10 @@ export const OfficialRegistry = {
         <h2>正式记录册</h2>
         <p v-if="stats">共 {{ stats.record_total }} 条 · 在开会话 {{ stats.open_sessions }}</p>
       </header>
+      <p v-if="leak" class="leak-line" :class="{ dirty: leak.dirty }">
+        下溢脏记录探针：{{ leak.dirty ? '检出脏行（假绿）' : '正式册无下溢脏行' }}
+        · 正式册 {{ leak.official_total }} 条 · 草稿牵连增行 {{ leak.draft_official_grew }}
+      </p>
       <div class="stats-row" v-if="summary">
         <span>本席官方 {{ summary.official_count }}</span>
         <span>拒收 {{ summary.reject_count }}</span>
